@@ -380,6 +380,27 @@ html, body {
   color: var(--text-faint);
 }
 
+/* ── Payment Below Minimum Warning ── */
+
+.min-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 18px;
+  margin-bottom: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  background: rgba(252, 129, 129, 0.08);
+  border: 1px solid var(--red);
+  border-radius: 8px;
+}
+
+.min-warning > div { flex: 1 1 260px; }
+.min-warning strong { color: var(--red); }
+
 /* ── Balance Waterfall ── */
 
 .waterfall {

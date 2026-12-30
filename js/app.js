@@ -1,9 +1,10 @@
 // ── State ──────────────────────────────────────────────────────────────────
 
 const state = {
-  payment:        750,
-  idrMin:         299.16,
-  annualBonus:    5000,
+  payment:        1024.94,
+  idrMin:         1024.94, // minimum due from month idrFrom onward
+  idrFrom:        LAST_CHECKPOINT + 1,
+  annualBonus:    0,
   bonusInterval:  12,
   viewMonth:      1,
   fullSim:        [],
@@ -73,12 +74,10 @@ document.addEventListener("DOMContentLoaded", () => {
   loadActuals();
 
   // Default to the most recent recorded month so the page opens from the
-  // latest "paid through" perspective. Falls back to Mo 1 when nothing's
-  // been recorded yet.
+  // latest "paid through" perspective, or on the latest balance checkpoint
+  // if that is newer.
   const recordedMonths = Object.keys(state.actualPayments).map(Number);
-  if (recordedMonths.length > 0) {
-    state.viewMonth = Math.max(...recordedMonths);
-  }
+  state.viewMonth = Math.max(LAST_CHECKPOINT, ...recordedMonths);
 
   eid("payment-input").value  = state.payment;
   eid("payment-range").value  = state.payment;
@@ -91,6 +90,17 @@ document.addEventListener("DOMContentLoaded", () => {
   wireNumRange("payment-input", "payment-range", "payment",     300, runAndRender);
   wireNumRange("idr-input",     "idr-range",     "idrMin",      0,   runAndRender);
   wireNumRange("bonus-input",   "bonus-range",   "annualBonus", 0,   runAndRender);
+
+  // Offer the next two years of months as the minimum's start date
+  eid("idr-from").innerHTML = Array.from({ length: 24 }, (_, i) => {
+    const m = LAST_CHECKPOINT + 1 + i;
+    return `<option value="${m}">${calendarLabel(m)}</option>`;
+  }).join("");
+  eid("idr-from").value = state.idrFrom;
+  eid("idr-from").addEventListener("change", () => {
+    state.idrFrom = Number(eid("idr-from").value);
+    runAndRender();
+  });
 
   eid("bonus-interval").addEventListener("change", () => {
     state.bonusInterval = Number(eid("bonus-interval").value);
@@ -136,8 +146,8 @@ function wireNumRange(inputId, rangeId, key, minVal, callback) {
 // ── Run full simulation then refresh everything ─────────────────────────────
 
 function runAndRender() {
-  const { payment, idrMin, annualBonus, bonusInterval, actualPayments } = state;
-  state.fullSim = runSimulation(payment, idrMin, annualBonus, bonusInterval, actualPayments);
+  const { payment, idrMin, idrFrom, annualBonus, bonusInterval, actualPayments } = state;
+  state.fullSim = runSimulation(payment, idrMin, annualBonus, bonusInterval, actualPayments, idrFrom);
 
   const max = state.fullSim.length;
   state.viewMonth = Math.min(state.viewMonth, max);
@@ -147,22 +157,49 @@ function runAndRender() {
   monthRng.value = state.viewMonth;
 
   eid("header-sub").textContent =
-    `${fmt(payment)}/mo + ${fmt(annualBonus)} bonus every ${bonusInterval} months · ` +
+    `${fmt(payment)}/mo${annualBonus > 0 ? ` + ${fmt(annualBonus)} bonus every ${bonusInterval} months` : ""} · ` +
     `IDR min distributed by balance · Avalanche extra + bonus targets highest rate`;
 
+  renderMinWarning();
   renderMilestones();
   renderMonthView();
   renderExplainer();
 }
 
+// ── Warn when the planned payment doesn't cover the minimum due ─────────────
+
+function renderMinWarning() {
+  const { payment, idrMin, idrFrom } = state;
+  const el = eid("min-warning");
+  const short = idrMin - payment;
+  if (short < 0.005) { el.className = ""; el.innerHTML = ""; return; }
+
+  el.className = "min-warning";
+  el.innerHTML = `
+    <div>
+      <strong>${fmt(payment)} is ${fmt(short)} short of the ${fmt(idrMin)} minimum</strong>
+      due from ${calendarLabel(idrFrom)}. The projection below still uses ${fmt(payment)};
+      it does not include late fees or delinquency.
+    </div>
+    <button class="btn-secondary" id="use-minimum" type="button">Use ${fmt(idrMin)}</button>
+  `;
+  eid("use-minimum").addEventListener("click", () => {
+    state.payment = idrMin;
+    eid("payment-input").value = idrMin;
+    eid("payment-range").value = idrMin;
+    runAndRender();
+  });
+}
+
 // ── Compute derived data for the current view month ─────────────────────────
 
 function getCurrentData() {
-  const { fullSim, viewMonth, payment, annualBonus } = state;
+  const { fullSim, viewMonth } = state;
   const max = fullSim.length;
   const safeView = Math.min(viewMonth, max);
   const mo = fullSim[safeView - 1];
   if (!mo) return null;
+  const { payment, annualBonus } = mo; // settings in effect that month
 
   const isBonus  = mo.isBonus;
   const recorded = !!mo.recorded;
@@ -189,8 +226,9 @@ function getCurrentData() {
       accrual:    acc.accrual    + (a.monthlyAccrual || 0),
       balance:    acc.balance    + l.currentBalance,
       total:      acc.total      + (a.min || 0) + (a.extra || 0),
+      adj:        acc.adj        + (l.checkpointAdj || 0),
     };
-  }, { min:0, extra:0, bonus:0, toInterest:0, toPrincipal:0, accrual:0, balance:0, total:0 });
+  }, { min:0, extra:0, bonus:0, toInterest:0, toPrincipal:0, accrual:0, balance:0, total:0, adj:0 });
 
   // For recorded months, "this month's payment" is the actual recorded total,
   // not the projection slider. For projected months, fall back to the gross
@@ -199,7 +237,7 @@ function getCurrentData() {
     ? totals.total
     : payment + (isBonus ? annualBonus : 0);
 
-  return { safeView, max, isBonus, recorded, thisMonthPayment, sorted, active, paidOff, totals };
+  return { mo, safeView, max, isBonus, recorded, thisMonthPayment, sorted, active, paidOff, totals };
 }
 
 // ── Re-render everything for the selected month ─────────────────────────────
@@ -207,7 +245,7 @@ function getCurrentData() {
 function renderMonthView() {
   const d = getCurrentData();
   if (!d) return;
-  const { safeView, max, isBonus, recorded, thisMonthPayment, sorted, active, paidOff, totals } = d;
+  const { mo, safeView, max, isBonus, recorded, thisMonthPayment, sorted, active, paidOff, totals } = d;
 
   eid("month-display").innerHTML =
     `<span class="month-num${isBonus ? " bonus-color" : ""}${recorded ? " recorded-color" : ""}">Mo ${safeView}</span>` +
@@ -218,13 +256,13 @@ function renderMonthView() {
   eid("month-range").value = safeView;
 
   renderQuickJumps(safeView, max);
-  renderStatusCards(active, paidOff, totals, isBonus, thisMonthPayment, recorded);
+  renderStatusCards(mo, active, paidOff, totals, isBonus, thisMonthPayment, recorded);
   renderBalanceWaterfall(safeView, totals);
-  renderBonusBanner(isBonus, thisMonthPayment);
+  renderBonusBanner(mo, isBonus, thisMonthPayment);
   renderBalanceChart(safeView);
   renderAllocationBars(sorted, thisMonthPayment, safeView, isBonus, recorded);
   renderPaymentRecorder(d);
-  renderTable(sorted, totals, safeView, isBonus, thisMonthPayment, recorded);
+  renderTable(mo, sorted, totals, safeView, isBonus, thisMonthPayment, recorded);
   // Refresh milestone active state without rebuilding the whole section
   updateMilestoneActive(safeView);
 }
@@ -284,8 +322,9 @@ function renderQuickJumps(safeView, max) {
 
 // ── Status cards row ────────────────────────────────────────────────────────
 
-function renderStatusCards(active, paidOff, totals, isBonus, thisMonthPayment, recorded) {
-  const { payment, idrMin, annualBonus, actualPayments } = state;
+function renderStatusCards(mo, active, paidOff, totals, isBonus, thisMonthPayment, recorded) {
+  const { payment, idrMin, annualBonus } = mo;
+  const { actualPayments } = state;
 
   const recordedKeys = Object.keys(actualPayments).map(Number);
   const recordedCount = recordedKeys.length;
@@ -351,14 +390,14 @@ function renderStatusCards(active, paidOff, totals, isBonus, thisMonthPayment, r
 
 // ── Bonus banner ────────────────────────────────────────────────────────────
 
-function renderBonusBanner(isBonus, thisMonthPayment) {
+function renderBonusBanner(mo, isBonus, thisMonthPayment) {
   const el = eid("bonus-banner");
   if (!isBonus) {
     el.innerHTML = "";
     el.className = "";
     return;
   }
-  const { payment, annualBonus } = state;
+  const { annualBonus } = mo;
   el.className = "bonus-banner";
   el.innerHTML = `
     <div class="bonus-banner-icon">💰</div>
@@ -383,7 +422,7 @@ function renderBalanceWaterfall(safeView, totals) {
 
   const paid      = totals.toInterest + totals.toPrincipal;
   const ending    = totals.balance;
-  const beginning = ending + paid - totals.accrual; // == prior month's ending
+  const beginning = ending + paid - totals.accrual - totals.adj; // == prior month's ending
 
   el.className = "panel waterfall-panel";
   el.innerHTML = `
@@ -406,6 +445,12 @@ function renderBalanceWaterfall(safeView, totals) {
         <div class="wf-label">Paid this month</div>
         <div class="wf-value color-green">${fmt(paid)}</div>
       </div>
+      ${Math.abs(totals.adj) >= 0.005 ? `
+      <div class="wf-op">${totals.adj < 0 ? "−" : "+"}</div>
+      <div class="wf-step">
+        <div class="wf-label">Match to Aidvantage</div>
+        <div class="wf-value">${fmt(Math.abs(totals.adj))}</div>
+      </div>` : ""}
       <div class="wf-op">=</div>
       <div class="wf-step wf-step--end">
         <div class="wf-label">Ending</div>
@@ -640,7 +685,7 @@ function renderPaymentRecorder(d) {
     const prefill = recorded && recorded[base.id] !== undefined
       ? Number(recorded[base.id])
       : (enteredPaid ? 0 : projTotal);
-    const priorBal = projected ? (projected.currentBalance + (projected.alloc?.toInterest || 0) + (projected.alloc?.toPrincipal || 0)) : 0;
+    const priorBal = projected ? (projected.currentBalance + (projected.alloc?.toInterest || 0) + (projected.alloc?.toPrincipal || 0) - (projected.checkpointAdj || 0)) : 0;
     const rateColor = base.rate >= 6.5 ? "var(--red)" : base.rate >= 5.5 ? "var(--amber)" : "var(--green)";
 
     if (enteredPaid) {
@@ -721,7 +766,7 @@ function renderPaymentRecorder(d) {
       // Warn if user is overpaying — non-blocking
       const projected = sortedById[id];
       const priorBal = projected
-        ? (projected.currentBalance + (projected.alloc?.toInterest || 0) + (projected.alloc?.toPrincipal || 0))
+        ? (projected.currentBalance + (projected.alloc?.toInterest || 0) + (projected.alloc?.toPrincipal || 0) - (projected.checkpointAdj || 0))
         : 0;
       if (v > priorBal + 0.01) {
         warnings.push(`${id}: $${v.toFixed(2)} exceeds balance $${priorBal.toFixed(2)} — capped on save.`);
@@ -875,8 +920,8 @@ function validateImportPayload(parsed) {
 
 // ── Detailed allocation table ───────────────────────────────────────────────
 
-function renderTable(sorted, totals, safeView, isBonus, thisMonthPayment, recorded) {
-  const { payment, annualBonus } = state;
+function renderTable(mo, sorted, totals, safeView, isBonus, thisMonthPayment, recorded) {
+  const { payment, annualBonus } = mo;
 
   const isRecordedMonth = !!recorded;
 
@@ -889,7 +934,7 @@ function renderTable(sorted, totals, safeView, isBonus, thisMonthPayment, record
     const isPaidOff  = loan.paidOff && totalPay < 0.01;
     const justPaid   = loan.paidOff && totalPay > 0.01;
     const isRecorded = !!a.recorded;
-    const preBal     = loan.currentBalance + (a.toInterest || 0) + (a.toPrincipal || 0);
+    const preBal     = loan.currentBalance + (a.toInterest || 0) + (a.toPrincipal || 0) - (loan.checkpointAdj || 0);
 
     let rowClass = "";
     if (isPaidOff)        rowClass = "row-paidoff";
@@ -966,7 +1011,7 @@ function renderTable(sorted, totals, safeView, isBonus, thisMonthPayment, record
         <tfoot>
           <tr>
             <td colspan="3" style="text-align:right;font-weight:700;color:var(--text-dim);font-size:8px;letter-spacing:1px">TOTALS</td>
-            <td style="font-weight:700;color:var(--text-bright)">${fmt(totals.balance + totals.toInterest + totals.toPrincipal)}</td>
+            <td style="font-weight:700;color:var(--text-bright)">${fmt(totals.balance + totals.toInterest + totals.toPrincipal - totals.adj)}</td>
             <td style="color:var(--red);font-weight:600">${fmt(totals.accrual)}</td>
             <td style="color:var(--text-dim);font-weight:600">${fmt(totals.min)}</td>
             <td style="color:var(--teal);font-weight:700">+${fmt(Math.max(0, totals.extra - totals.bonus))}</td>
@@ -999,7 +1044,7 @@ function renderMilestones() {
       <div class="milestones-grid">
         ${milestones.map(m => {
           const d = new Date(SIM_START);
-          d.setMonth(d.getMonth() + m.month);
+          d.setMonth(d.getMonth() + m.month - 1);
           const dateStr  = d.toLocaleDateString("en-US", { month: "short", year: "numeric" });
           const isActive = safeView === m.month;
           const isRecorded = !!actualPayments[m.month];
@@ -1041,7 +1086,8 @@ function updateMilestoneActive(safeView) {
 function renderExplainer() {
   const { payment, idrMin, annualBonus, bonusInterval, fullSim } = state;
   const max         = fullSim.length;
-  const bonusPaid   = fullSim.filter(m => m.isBonus && m.month <= max).length;
+  const bonusMonths = fullSim.filter(m => m.isBonus);
+  const bonusTotal  = bonusMonths.reduce((t, m) => t + m.annualBonus, 0);
 
   eid("explainer").innerHTML = `
     <div class="explainer-icon">📐</div>
@@ -1050,12 +1096,18 @@ function renderExplainer() {
       <strong style="color:var(--text-dim)">IDR Share:</strong>
       ${fmt(idrMin)} distributed proportionally by balance across all active loans.
       <strong style="color:var(--teal)">Monthly Extra:</strong>
-      ${fmt(payment)} − ${fmt(idrMin)} = ${fmt(payment - idrMin)} to highest-rate loan.
+      ${payment > idrMin
+        ? `${fmt(payment)} − ${fmt(idrMin)} = ${fmt(payment - idrMin)} to highest-rate loan.`
+        : "none — the payment doesn't exceed the minimum."}
       <strong style="color:var(--amber)">Bonus:</strong>
-      ${fmt(annualBonus)} applied on months 1, ${1 + bonusInterval}, ${1 + bonusInterval * 2}, …
-      also targeting highest rate. The table separates the monthly extra from the bonus
+      ${annualBonus > 0
+        ? `${fmt(annualBonus)} applied every ${bonusInterval} months, counted from month 1, also targeting highest rate.`
+        : "none planned from here on; past bonuses are still counted."} The table separates the monthly extra from the bonus
       so you can see exactly what each contributes.
-      Over ${max} months, ${bonusPaid} bonus payments totaling ${fmt(bonusPaid * annualBonus)} are applied.
+      Over ${max} months, bonuses total ${fmt(bonusTotal)}.
+      <strong style="color:var(--text-dim)">Actual balances:</strong>
+      ${calendarLabel(LAST_CHECKPOINT)} is matched to the principal and
+      unpaid interest on the Aidvantage statement dated 12/22/26.
     </div>
   `;
 }
