@@ -1,10 +1,10 @@
 // ── State ──────────────────────────────────────────────────────────────────
 
 const state = {
-  payment:        750,
+  payment:        1024.94,
   idrMin:         1024.94, // minimum due from month idrFrom onward
   idrFrom:        LAST_CHECKPOINT + 1,
-  annualBonus:    5000,
+  annualBonus:    0,
   bonusInterval:  12,
   viewMonth:      1,
   fullSim:        [],
@@ -157,7 +157,7 @@ function runAndRender() {
   monthRng.value = state.viewMonth;
 
   eid("header-sub").textContent =
-    `${fmt(payment)}/mo + ${fmt(annualBonus)} bonus every ${bonusInterval} months · ` +
+    `${fmt(payment)}/mo${annualBonus > 0 ? ` + ${fmt(annualBonus)} bonus every ${bonusInterval} months` : ""} · ` +
     `IDR min distributed by balance · Avalanche extra + bonus targets highest rate`;
 
   renderMinWarning();
@@ -1100,10 +1100,11 @@ function renderExplainer() {
         ? `${fmt(payment)} − ${fmt(idrMin)} = ${fmt(payment - idrMin)} to highest-rate loan.`
         : "none — the payment doesn't exceed the minimum."}
       <strong style="color:var(--amber)">Bonus:</strong>
-      ${fmt(annualBonus)} applied every ${bonusInterval} months, counted from month 1,
-      also targeting highest rate. The table separates the monthly extra from the bonus
+      ${annualBonus > 0
+        ? `${fmt(annualBonus)} applied every ${bonusInterval} months, counted from month 1, also targeting highest rate.`
+        : "none planned from here on; past bonuses are still counted."} The table separates the monthly extra from the bonus
       so you can see exactly what each contributes.
-      Over ${max} months, ${bonusMonths.length} bonus payments totaling ${fmt(bonusTotal)} are applied.
+      Over ${max} months, bonuses total ${fmt(bonusTotal)}.
       <strong style="color:var(--text-dim)">Actual balances:</strong>
       ${calendarLabel(LAST_CHECKPOINT)} is matched to the principal and
       unpaid interest on the Aidvantage statement dated 12/22/26.
