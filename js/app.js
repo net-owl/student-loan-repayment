@@ -1105,8 +1105,8 @@ function renderExplainer() {
       so you can see exactly what each contributes.
       Over ${max} months, ${bonusMonths.length} bonus payments totaling ${fmt(bonusTotal)} are applied.
       <strong style="color:var(--text-dim)">Actual balances:</strong>
-      ${calendarLabel(LAST_CHECKPOINT)} is matched to the balances Aidvantage reported.
-      How each splits between principal and unpaid interest is estimated.
+      ${calendarLabel(LAST_CHECKPOINT)} is matched to the principal and
+      unpaid interest on the Aidvantage statement dated 12/22/26.
     </div>
   `;
 }

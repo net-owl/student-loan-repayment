@@ -22,14 +22,23 @@ const SIM_START = new Date(2026, 2, 1); // March 1, 2026
 // from the sliders so changing the plan going forward doesn't rewrite the past.
 const HISTORY = { payment: 750, idrMin: 299.16, annualBonus: 5000, bonusInterval: 12 };
 
-// Actual balances reported by the servicer, keyed by the month whose ENDING
-// balance they represent. The simulation snaps to these and projects onward.
+// Actual principal and unpaid interest reported by the servicer, keyed by the
+// month whose ENDING balance they represent. The simulation snaps to these and
+// projects onward.
 const BALANCE_CHECKPOINTS = {
-  // Aidvantage, after the December 2026 payment (total $98,392.14)
+  // Aidvantage statement 12/22/26, after the 12/19/26 payment (total $98,269.91)
   10: {
-    "1-01": 8242.26,  "1-02": 5270.69,  "1-03": 5002.14,  "1-04": 7214.28,
-    "1-05": 7621.74,  "1-06": 4880.69,  "1-07": 12075.16, "1-08": 2264.08,
-    "1-09": 18663.04, "1-10": 10907.20, "1-11": 16250.86,
+    "1-01": { principal: 8225.42, interest: 4.59 },
+    "1-02": { principal: 5112.41, interest: 152.01 },
+    "1-03": { principal: 4979.01, interest: 18.92 },
+    "1-04": { principal: 7205.91, interest: 2.28 },
+    "1-05": { principal: 7265.89, interest: 345.97 },
+    "1-06": { principal: 4650.01, interest: 224.36 },
+    "1-07": { principal: 11674.18, interest: 385.10 },
+    "1-08": { principal: 2259.18, interest: 1.33 },
+    "1-09": { principal: 18406.76, interest: 232.73 },
+    "1-10": { principal: 10336.43, interest: 555.28 },
+    "1-11": { principal: 16091.45, interest: 140.69 },
   },
 };
 const LAST_CHECKPOINT = Math.max(...Object.keys(BALANCE_CHECKPOINTS).map(Number));
@@ -164,23 +173,21 @@ function applyRecordedPayment(loanStates, recordedMap) {
   });
 }
 
-// Replace simulated ending balances with the servicer's. The servicer figure is
-// a total only, so the principal/interest split is estimated: keep the simulated
-// unpaid interest, and never let principal exceed its original amount.
-function applyCheckpoint(loanStates, balances) {
+// Replace simulated ending balances with the servicer's.
+function applyCheckpoint(loanStates, actuals) {
   return loanStates.map(l => {
-    const actual = balances[l.id];
-    if (actual === undefined) return l;
-    const done = actual < 0.01;
-    const principal = done ? 0 : Math.min(l.principal, actual - Math.min(l.accruedInterest, actual));
+    const actual = actuals[l.id];
+    if (!actual) return l;
+    const balance = actual.principal + actual.interest;
+    const done = balance < 0.01;
     return {
       ...l,
-      currentBalance:   done ? 0 : actual,
-      currentPrincipal: principal,
-      accruedInterest:  done ? 0 : actual - principal,
+      currentBalance:   done ? 0 : balance,
+      currentPrincipal: done ? 0 : actual.principal,
+      accruedInterest:  done ? 0 : actual.interest,
       paidOff:          done,
       paidOffMonth:     done ? (l.paidOffMonth || "this") : null,
-      checkpointAdj:    (done ? 0 : actual) - l.currentBalance,
+      checkpointAdj:    (done ? 0 : balance) - l.currentBalance,
     };
   });
 }
