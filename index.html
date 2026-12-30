@@ -55,7 +55,11 @@
             <span class="control-prefix">$</span>
             <input type="number" id="idr-input" class="num-input" min="0" max="2000" step="10">
           </div>
-          <input type="range" id="idr-range" class="range-input" min="100" max="1000" step="10">
+          <input type="range" id="idr-range" class="range-input" min="0" max="2000" step="10">
+          <div class="bonus-interval-row">
+            <label class="bonus-interval-label" for="idr-from">From</label>
+            <select id="idr-from" class="select-input"></select>
+          </div>
         </div>
 
         <div class="control-card">
@@ -67,6 +71,9 @@
         </div>
 
       </div>
+
+      <!-- Payment-below-minimum warning -->
+      <div id="min-warning"></div>
 
       <!-- Status Cards -->
       <div id="status-cards" class="status-cards"></div>
@@ -105,7 +112,7 @@
       </div>
 
       <footer class="footer">
-        Based on Aidvantage statement 02/22/26 · Interest accrues on principal only, no capitalization during repayment · Not financial advice
+        Based on Aidvantage statement 02/22/26, balances updated December 2026 · Interest accrues on principal only, no capitalization during repayment · Not financial advice
       </footer>
 
     </div>

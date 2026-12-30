@@ -18,6 +18,22 @@ const TOTAL_BALANCE = INITIAL_LOANS.reduce((s, l) => s + l.balance, 0);
 // Simulation start: statement date 02/22/26 → month 1 = March 2026 payment
 const SIM_START = new Date(2026, 2, 1); // March 1, 2026
 
+// Payment settings in effect up to the latest balance checkpoint. Kept separate
+// from the sliders so changing the plan going forward doesn't rewrite the past.
+const HISTORY = { payment: 750, idrMin: 299.16, annualBonus: 5000, bonusInterval: 12 };
+
+// Actual balances reported by the servicer, keyed by the month whose ENDING
+// balance they represent. The simulation snaps to these and projects onward.
+const BALANCE_CHECKPOINTS = {
+  // Aidvantage, after the December 2026 payment (total $98,392.14)
+  10: {
+    "1-01": 8242.26,  "1-02": 5270.69,  "1-03": 5002.14,  "1-04": 7214.28,
+    "1-05": 7621.74,  "1-06": 4880.69,  "1-07": 12075.16, "1-08": 2264.08,
+    "1-09": 18663.04, "1-10": 10907.20, "1-11": 16250.86,
+  },
+};
+const LAST_CHECKPOINT = Math.max(...Object.keys(BALANCE_CHECKPOINTS).map(Number));
+
 function fmt(n) {
   return n.toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
@@ -41,7 +57,8 @@ function simulateMonth(loanStates, totalPayment, idrMin) {
   const totalActiveBal = active.reduce((s, l) => s + l.currentBalance, 0);
   let remaining = Math.min(totalPayment, totalActiveBal);
 
-  const effectiveMin = Math.min(idrMin, totalActiveBal);
+  // Never apply more than is actually being paid, even if the minimum is higher
+  const effectiveMin = Math.min(idrMin, remaining);
   const alloc = {};
   for (const l of updated) {
     alloc[l.id] = { min: 0, extra: 0, bonus: 0, toInterest: 0, toPrincipal: 0, monthlyAccrual: l.monthlyAccrual || 0 };
@@ -147,7 +164,29 @@ function applyRecordedPayment(loanStates, recordedMap) {
   });
 }
 
-function runSimulation(payment, idrMin, annualBonus, bonusInterval, actualPayments = {}) {
+// Replace simulated ending balances with the servicer's. The servicer figure is
+// a total only, so the principal/interest split is estimated: keep the simulated
+// unpaid interest, and never let principal exceed its original amount.
+function applyCheckpoint(loanStates, balances) {
+  return loanStates.map(l => {
+    const actual = balances[l.id];
+    if (actual === undefined) return l;
+    const done = actual < 0.01;
+    const principal = done ? 0 : Math.min(l.principal, actual - Math.min(l.accruedInterest, actual));
+    return {
+      ...l,
+      currentBalance:   done ? 0 : actual,
+      currentPrincipal: principal,
+      accruedInterest:  done ? 0 : actual - principal,
+      paidOff:          done,
+      paidOffMonth:     done ? (l.paidOffMonth || "this") : null,
+      checkpointAdj:    (done ? 0 : actual) - l.currentBalance,
+    };
+  });
+}
+
+// idrMin applies from month idrFrom; HISTORY.idrMin applies before that.
+function runSimulation(payment, idrMin, annualBonus, bonusInterval, actualPayments = {}, idrFrom = LAST_CHECKPOINT + 1) {
   let states = INITIAL_LOANS.map(l => ({
     ...l,
     currentBalance:  l.balance,
@@ -162,14 +201,20 @@ function runSimulation(payment, idrMin, annualBonus, bonusInterval, actualPaymen
 
   for (let m = 1; m <= 400; m++) {
     const recorded = actualPayments[m];
-    const projectedIsBonus = annualBonus > 0 && ((m - 1) % bonusInterval === 0);
+    const past = m <= LAST_CHECKPOINT;
+    const plan = past ? HISTORY : { payment, annualBonus, bonusInterval };
+    const monthMin = m < idrFrom ? HISTORY.idrMin : idrMin;
+    const projectedIsBonus = plan.annualBonus > 0 && ((m - 1) % plan.bonusInterval === 0);
+    states = states.map(l => ({ ...l, checkpointAdj: 0 }));
 
     if (recorded) {
       states = applyRecordedPayment(states, recorded);
     } else {
-      const thisMonthTotal = payment + (projectedIsBonus ? annualBonus : 0);
-      states = simulateMonth(states, thisMonthTotal, idrMin);
+      const thisMonthTotal = plan.payment + (projectedIsBonus ? plan.annualBonus : 0);
+      states = simulateMonth(states, thisMonthTotal, monthMin);
     }
+    const checkpoint = BALANCE_CHECKPOINTS[m];
+    if (checkpoint) states = applyCheckpoint(states, checkpoint);
     const activeCount = states.filter(l => !l.paidOff).length;
 
     // Stamp payoff month
@@ -182,7 +227,7 @@ function runSimulation(payment, idrMin, annualBonus, bonusInterval, actualPaymen
     // Attribute bonus portion within alloc.extra for display (skip on recorded months)
     if (!recorded && projectedIsBonus) {
       const extraTotal = states.reduce((s, l) => s + (l.alloc ? l.alloc.extra : 0), 0);
-      let bonusRemaining = Math.min(annualBonus, extraTotal);
+      let bonusRemaining = Math.min(plan.annualBonus, extraTotal);
       const activeSorted = [...states]
         .filter(l => !l.paidOff || (l.alloc && l.alloc.extra > 0))
         .sort((a, b) => b.rate - a.rate);
@@ -200,6 +245,10 @@ function runSimulation(payment, idrMin, annualBonus, bonusInterval, actualPaymen
       activeCount,
       isBonus: recorded ? false : projectedIsBonus,
       recorded: !!recorded,
+      payment: plan.payment,
+      annualBonus: plan.annualBonus,
+      idrMin: monthMin,
+      checkpoint: !!checkpoint,
     });
 
     if (activeCount === 0) break;
